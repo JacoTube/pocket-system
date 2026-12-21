@@ -1,0 +1,5 @@
+/target
+# Raw texture sources (large): rebuild outputs with tools/build_textures.py
+/assets/textures/src/
+*.png.tmp
+.DS_Store

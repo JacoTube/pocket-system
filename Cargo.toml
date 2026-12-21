@@ -1,0 +1,27 @@
+[package]
+name = "pocket-system"
+version = "0.1.0"
+edition = "2024"
+description = "An interactive, scientifically accurate 3D model of the Solar System"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { version = "0.20.1", features = ["jpeg", "png", "tiff", "hdr"] }
+bevy_egui = "0.43.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+[lints.clippy]
+# Bevy systems take their dependencies as parameters and queries carry tuple types.
+too_many_arguments = "allow"
+type_complexity = "allow"
