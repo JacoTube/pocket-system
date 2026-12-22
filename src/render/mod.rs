@@ -31,8 +31,8 @@ impl Plugin for PocketSystemRenderPlugin {
             belts::BeltsPlugin,
             atmosphere::AtmospherePlugin,
             comets::CometsPlugin,
+            MaterialPlugin::<orbits::OrbitMaterial>::default(),
         ))
-        .add_systems(Startup, configure_gizmos)
         .add_systems(Startup, (rings::load_ring_textures, bodies::spawn_bodies, rings::spawn_rings).chain())
         .configure_sets(PostUpdate, RenderUpdateSet.before(bevy::transform::TransformSystems::Propagate))
         .add_systems(
@@ -41,18 +41,13 @@ impl Plugin for PocketSystemRenderPlugin {
                 bodies::update_body_transforms,
                 bodies::update_body_materials,
                 rings::update_rings,
-                orbits::draw_orbits,
+                orbits::update_orbits,
                 sort_background,
             )
                 .chain()
                 .in_set(RenderUpdateSet),
         );
     }
-}
-
-fn configure_gizmos(mut store: ResMut<GizmoConfigStore>) {
-    let (config, _) = store.config_mut::<DefaultGizmoConfigGroup>();
-    config.line.width = 1.4;
 }
 
 /// Stars and belt points compute their positions in the vertex shader and ignore the model

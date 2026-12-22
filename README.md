@@ -50,6 +50,16 @@ orbits, real sizes, real maps and real light.
   Catalogue (9,096 stars, blackbody colours) and the Milky Way are placed in true galactic
   orientation. Comets grow a coma and ion and dust tails as they approach the Sun.
 
+**Impacts**
+- Throw an asteroid at any planet or moon: click on the globe (or pick one of 40 places) and choose
+  diameter, density, speed, angle and direction, from the Chelyabinsk meteor to a planet killer.
+- The outcome follows the published scaling laws of Collins, Melosh & Marcus (2005): entry, breakup
+  and airburst, crater, fireball, air blast, earthquake, ejecta, tsunami in the open sea.
+- A ray-marched explosion cloud lit by the Sun and by its own fire, shock dome, up to 160,000 GPU
+  particles on ballistic orbits, wildfires, ejecta that glow as they fall back all over the world.
+- The aftermath goes on for a century: winds spread the dust, sunlight fails, snow reaches the
+  tropics, vegetation dies and returns. The crater stays, and ages with the simulated date.
+
 **Explorable**
 - *Right now* panel: apparent size from Earth and from the camera, phase, and live eclipse
   detection (which body is blocking the Sun and how much of its disk is left).
@@ -72,7 +82,7 @@ git clone <this repository> pocket-system && cd pocket-system
 cargo run --release
 ```
 
-It runs at 150–190 fps at 1600×900 on a Radeon RX 6700 XT (`--no-vsync` to measure).
+It runs at 250–350 fps at 1600×900 on a Radeon RX 6700 XT (`--no-vsync` to measure).
 
 On Linux you need the usual Bevy dependencies (ALSA, udev, X11/Wayland development headers). See
 [Bevy's Linux setup](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
@@ -88,6 +98,7 @@ sources: `build_data.py` for catalogues and ring profiles, `build_textures.py` f
 | Right drag | Look around |
 | Mouse wheel | Zoom (by altitude above the surface) |
 | Click / double-click | Select / fly to a body |
+| Click on empty space / `Esc` | Deselect |
 | `F` | Fly to the selected body |
 | `0`–`9` | Sun, Mercury … Neptune, Pluto |
 | `Home` | Overview of the Solar System |
@@ -95,6 +106,7 @@ sources: `build_data.py` for catalogues and ring profiles, `build_textures.py` f
 | `[` `]` | Slower / faster time |
 | `Backspace` | Reverse time |
 | `N` | Back to now, real time |
+| `I` | Impact window: click on the globe to aim, Shift+click to launch at once |
 | `L` / `O` | Toggle labels / orbits |
 | `Tab` | Hide the interface |
 | `H` or `F1` | Help |
@@ -108,6 +120,8 @@ pocket-system --focus saturn --ring 133500                  # look at a ring reg
 pocket-system --focus mars --feature 18.65,-133.8           # fly to a surface feature (lat, east lon)
 pocket-system --overview --screenshot shot.png --no-ui      # render one image and exit
 pocket-system --focus earth --date 2026-09-10T11:00          # date and UTC time
+pocket-system --focus earth --view 12,42,0.5                 # look at a longitude and latitude, from closer
+pocket-system --focus earth --impact 41.9,12.5,500,3000,20,45   # lat, lon, diameter m, density, km/s, angle
 pocket-system --help                                        # all options
 ```
 
@@ -123,6 +137,7 @@ src/catalog   every body: physical data, orbits, rotation, surface, atmosphere, 
 src/sim       simulation clock and per-frame body states
 src/camera.rs orbit camera, fly-to, floating origin, dynamic near plane
 src/render    body, ring, atmosphere, sun, sky, belt and comet materials (WESL shaders in assets/)
+src/impact    impacts: physics, explosion cloud, particles, climate aftermath, window
 src/ui        egui interface: explorer, info panel, time controls, labels and picking
 ```
 
@@ -135,6 +150,10 @@ src/ui        egui interface: explorer, info panel, time controls, labels and pi
   marked as such.
 - Some map regions were never imaged and are filled for display (see CREDITS). Titan's surface is
   hidden by its haze, as in reality: disable *Show atmospheres* to see the Cassini infrared map.
+
+- Impacts are order-of-magnitude estimates, as the scaling laws themselves are. The look of the clouds,
+  the spread of the dust and the regrowth of vegetation are illustrative; global dimming and cooling
+  are fitted to published climate simulations (see CREDITS).
 
 ## License
 

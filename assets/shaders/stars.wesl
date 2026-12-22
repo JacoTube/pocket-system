@@ -21,6 +21,7 @@ struct VOut {
     @location(0) uv: vec2<f32>,
     @location(1) rgb: vec3<f32>,
     @location(2) flux: f32,
+    @location(3) spread: f32,
 };
 
 @vertex
@@ -36,9 +37,12 @@ fn vertex(v: VertexInput) -> VOut {
     // Point-spread radius in pixels.
     let f = v.color.a * u.params.x;
     let r_px = clamp(u.params.z + 1.6 * pow(max(f, 0.0), 0.25), 0.0, 12.0);
+    // Never sharper than the pixel grid can sample (core sigma 0.7 px), or stars twinkle as the
+    // camera turns; the light is spread over the larger spot instead.
+    let r_draw = max(r_px, 3.0);
 
     // Offset by corner UV to form the quad in screen space.
-    clip = vec4<f32>(clip.xy + v.uv * r_px * 2.0 / view.viewport.zw * clip.w, clip.z, clip.w);
+    clip = vec4<f32>(clip.xy + v.uv * r_draw * 2.0 / view.viewport.zw * clip.w, clip.z, clip.w);
 
     // Force depth to 0 (infinitely far) so everything else occludes stars.
     clip.z = 0.0;
@@ -47,6 +51,7 @@ fn vertex(v: VertexInput) -> VOut {
     out.uv = v.uv;
     out.rgb = v.color.rgb;
     out.flux = f;
+    out.spread = pow(r_px / r_draw, 1.5);
     return out;
 }
 
@@ -72,7 +77,7 @@ fn fragment(in: VOut) -> @location(0) vec4<f32> {
         intensity = 1.0 + log2(I);
     }
 
-    let out_rgb = in.rgb * (core * intensity + halo * I) * 2.0;
+    let out_rgb = in.rgb * (core * intensity + halo * I) * 2.0 * in.spread;
 
     return vec4<f32>(out_rgb, 0.0);
 }

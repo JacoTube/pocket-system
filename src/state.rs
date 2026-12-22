@@ -77,6 +77,9 @@ pub enum CameraCommand {
     FrameSystem(BodyId),
     /// Return to the default overview of the inner Solar System.
     Overview,
+    /// Watch an impact: orbit `pivot_local` (body-fixed km from the centre) from the body-fixed direction
+    /// `dir_local` at `distance_km`, turning with the body.
+    FlyToImpact { body: BodyId, dir_local: DVec3, distance_km: f64, pivot_local: DVec3, up_local: DVec3 },
 }
 
 /// Snapshot of the camera, written by the camera controller every frame (read-only for others).

@@ -1,9 +1,10 @@
 //! Comet comae and tails: activity-driven ion (plasma) and dust tails plus a C₂ emission coma.
 //!
 //! Activity is modelled as water-ice sublimation turning on inside ~3 AU:
-//! `A = clamp((3 / r)^4, 0, 400)` for `r ≤ 5 AU`, zero beyond. Tail lengths and widths scale with
-//! `sqrt(A)`. The ion tail points exactly anti-sunward; the dust tail curves in the orbital plane
-//! because of finite particle ejection speed relative to orbital motion.
+//! `A = clamp((3 / r)^4, 0, 400)`, dying out between 6 and 10 AU. Tail lengths and widths scale with
+//! `sqrt(A)`. Tails are clouds of soft sprites with 3D positions (see `comet_tail.wesl`), so they
+//! can be recognised from any direction. The ion tail points exactly anti-sunward; the dust tail
+//! fans out and curves in the orbital plane.
 
 use bevy::camera::visibility::NoFrustumCulling;
 use std::collections::HashMap;
@@ -33,21 +34,29 @@ const ION_SCALE: f64 = 2.0e7;
 const COMA_MAX_KM: f64 = 1.5e6;
 /// Maximum ion tail length (km).
 const ION_MAX_KM: f64 = 1.5e8;
-/// Curvature coefficient for the dust-tail quadratic bend.
-const DUST_CURVATURE: f32 = 0.9;
+/// Sprites per tail.
+const DUST_SPRITES: usize = 2600;
+const ION_SPRITES: usize = 1800;
 
 // ── Pure helpers ───────────────────────────────────────────────────────────
 
 /// Solar activity as a function of heliocentric distance `r` in AU.
 ///
-/// Models water-ice sublimation: `A = clamp((3 / r)⁴, 0, 400)` for `r ≤ 5 AU`, zero beyond.
+/// Models water-ice sublimation, `A = clamp((3 / r)⁴, 0, 400)`, fading to zero between 6 and 10 AU
+/// (more volatile ices keep a faint coma alive beyond the water-ice line).
 pub fn activity(r_au: f64) -> f32 {
-    if r_au > 5.0 || r_au <= 0.0 {
+    if r_au >= 10.0 || r_au <= 0.0 {
         return 0.0;
     }
     let ratio = 3.0 / r_au;
     let a = ratio.powi(4);
-    (a.min(400.0)) as f32
+    let x = ((r_au - 6.0) / 4.0).clamp(0.0, 1.0);
+    (a.min(400.0) * (1.0 - x * x * (3.0 - 2.0 * x))) as f32
+}
+
+/// Direction of the ion tail (render space) for a comet at heliocentric position `pos_km`: away from the Sun.
+pub fn antisun(pos_km: bevy::math::DVec3) -> Vec3 {
+    frames::to_render(pos_km.normalize_or_zero()).as_vec3()
 }
 
 /// Coma radius in km for activity `A`, clamped to `[0, 1.5 × 10⁶]`.
@@ -62,18 +71,18 @@ pub fn ion_tail_length_km(a: f32) -> f64 {
 
 // ── Uniform types ──────────────────────────────────────────────────────────
 
-/// Uniforms for the tail ribbon shader.
+/// Uniforms for the tail shader.
 #[derive(Clone, Copy, Debug, Default, ShaderType)]
 pub struct TailUniform {
     /// xyz: comet position relative to camera (render space, km); w: length L (km).
     pub head: Vec4,
-    /// xyz: start direction (render space, unit); w: curvature k (0 for ion tail).
-    pub axis0: Vec4,
-    /// xyz: −v̂ in render space (unit); w: half-width at the end (km).
+    /// xyz: direction away from the Sun (render space, unit); w: 0 dust, 1 ions.
+    pub axis: Vec4,
+    /// xyz: −v̂ in render space (unit); w: number of sprites.
     pub lag: Vec4,
-    /// rgb: colour; w: intensity.
+    /// rgb: colour; w: surface brightness.
     pub color: Vec4,
-    /// x: half-width at the head (km); y z w unused.
+    /// x: time (days); y: coma radius (km).
     pub extra: Vec4,
 }
 
@@ -84,11 +93,13 @@ pub struct ComaUniform {
     pub center_r: Vec4,
     /// rgb: colour; w: intensity.
     pub color: Vec4,
+    /// x: km per pixel at the comet; y: quad half-size (km).
+    pub params: Vec4,
 }
 
 // ── Materials ──────────────────────────────────────────────────────────────
 
-/// Additive ribbon material for comet tails (ion and dust).
+/// Additive sprite-cloud material for comet tails (ion and dust).
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct TailMaterial {
     #[uniform(0)]
@@ -111,7 +122,11 @@ impl Material for TailMaterial {
         layout: &MeshVertexBufferLayoutRef,
         _k: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let vertex_layout = layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0)])?;
+        let vertex_layout = layout.0.get_layout(&[
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
+            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
+        ])?;
         descriptor.vertex.buffers = vec![vertex_layout];
         descriptor.primitive.cull_mode = None;
         Ok(())
@@ -178,26 +193,41 @@ impl Plugin for CometsPlugin {
 
 // ── Mesh builder ───────────────────────────────────────────────────────────
 
-/// Builds a unit ribbon mesh: 64 segments along +X, two vertices per segment at y = ±1.
-/// Positions are in [0, 1] × {−1, +1}; all spatial scaling happens in the vertex shader.
-fn build_tail_mesh(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
-    const SEGMENTS: usize = 64;
-    let mut positions: Vec<[f32; 3]> = Vec::with_capacity((SEGMENTS + 1) * 2);
-    for i in 0..=SEGMENTS {
-        let u = i as f32 / SEGMENTS as f32;
-        positions.push([u, -1.0, 0.0]);
-        positions.push([u, 1.0, 0.0]);
+/// Builds a cloud of `n` quads carrying random numbers; the vertex shader places them.
+fn build_tail_mesh(n: usize, seed: u32) -> Mesh {
+    let mut state = seed;
+    let mut random = || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let mut x = state;
+        x ^= x >> 16;
+        x = x.wrapping_mul(0x7feb_352d);
+        x ^= x >> 15;
+        (x >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let mut a = Vec::with_capacity(4 * n);
+    let mut b = Vec::with_capacity(4 * n);
+    let mut uv = Vec::with_capacity(4 * n);
+    let mut indices = Vec::with_capacity(6 * n);
+    for i in 0..n as u32 {
+        // Stratified along the tail, so there are no gaps.
+        let numbers = [(i as f32 + random()) / n as f32, random(), random()];
+        // Centrally concentrated point in the unit ball.
+        let z = 2.0 * random() - 1.0;
+        let phi = random() * std::f32::consts::TAU;
+        let (rho, r) = ((1.0 - z * z).sqrt(), random());
+        let ball = [rho * phi.cos() * r, rho * phi.sin() * r, z * r];
+        for corner in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0f32, 1.0]] {
+            a.push(numbers);
+            b.push(ball);
+            uv.push(corner);
+        }
+        indices.extend_from_slice(&[4 * i, 4 * i + 1, 4 * i + 2, 4 * i, 4 * i + 2, 4 * i + 3]);
     }
-    let mut indices: Vec<u32> = Vec::with_capacity(SEGMENTS * 6);
-    for i in 0..SEGMENTS {
-        let a = (i * 2) as u32;
-        let (b, c, d) = (a + 1, a + 2, a + 3);
-        indices.extend_from_slice(&[a, c, b, b, c, d]);
-    }
-    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_indices(Indices::U32(indices));
-    meshes.add(mesh)
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, a)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, b)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(Indices::U32(indices))
 }
 
 // ── Startup ────────────────────────────────────────────────────────────────
@@ -209,7 +239,8 @@ fn spawn_comets(
     mut tail_mats: ResMut<Assets<TailMaterial>>,
     mut coma_mats: ResMut<Assets<ComaMaterial>>,
 ) {
-    let tail_mesh = build_tail_mesh(&mut meshes);
+    let ion_mesh = meshes.add(build_tail_mesh(ION_SPRITES, 7));
+    let dust_mesh = meshes.add(build_tail_mesh(DUST_SPRITES, 91));
 
     for (id, body) in catalog.bodies.iter().enumerate() {
         if body.kind != BodyKind::Comet {
@@ -221,7 +252,7 @@ fn spawn_comets(
         commands.spawn((
             Name::new(format!("{} ion tail", body.name)),
             CometPart { body: id, kind: CometPartKind::IonTail },
-            Mesh3d(tail_mesh.clone()),
+            Mesh3d(ion_mesh.clone()),
             MeshMaterial3d(mat),
             Transform::default(),
             NoFrustumCulling,
@@ -232,7 +263,7 @@ fn spawn_comets(
         commands.spawn((
             Name::new(format!("{} dust tail", body.name)),
             CometPart { body: id, kind: CometPartKind::DustTail },
-            Mesh3d(tail_mesh.clone()),
+            Mesh3d(dust_mesh.clone()),
             MeshMaterial3d(mat),
             Transform::default(),
             NoFrustumCulling,
@@ -262,6 +293,7 @@ struct CometData {
     rc_km: f64,
     li_km: f64,
     ld_km: f64,
+    km_per_px: f64,
     intensity: f32,
 }
 
@@ -286,19 +318,25 @@ fn comet_data(
         Some(k) => frames::to_render((k.position(jd + 0.01) - k.position(jd - 0.01)).normalize_or_zero()).as_vec3(),
         None => Vec3::ZERO,
     };
-    let dist = (pos_km - cam.position).length().max(rc_km * 1.0001).max(1.0);
+    let dist = (pos_km - cam.position).length().max(1.0);
     let km_per_px = dist * 2.0 * (cam.fov_y as f64 * 0.5).tan() / height_px;
-    // Same lighting scale as the bodies: exposure × inverse-square sunlight.
+    // Tails span an enormous range of true brightness: compress it so that a comet can be seen both
+    // from next to it and from across the Solar System, whatever the exposure is set for.
     let sun = exposure_scale(catalog, states, cam, settings) * (AU_KM / r.max(1.0)).powi(2);
+    let gain = (a / (a + 8.0)).powf(0.6) * ((sun / 4.5) as f32).clamp(0.02, 30.0).powf(0.3);
+    // Fade in as it grows beyond a couple of pixels.
+    let size_px = (li_km / km_per_px) as f32;
+    let resolved = ((size_px - 1.5) / 4.0).clamp(0.0, 1.0);
     CometData {
-        visible: a > 0.0 && rc_km / km_per_px >= 0.5,
+        visible: a > 0.0 && resolved > 0.0,
         pos_rel: frames::to_render(pos_km - cam.position).as_vec3(),
-        antisun: frames::to_render((-pos_km).normalize_or_zero()).as_vec3(),
+        antisun: antisun(pos_km),
         v_hat,
         rc_km,
         li_km,
         ld_km,
-        intensity: 0.004 * a.min(40.0) * (sun / 4.5) as f32,
+        km_per_px,
+        intensity: 0.42 * gain * resolved,
     }
 }
 
@@ -340,17 +378,22 @@ fn update_comets(
             continue;
         }
         let ion = part.kind == CometPartKind::IonTail;
-        let (length_km, curvature, end_hw, color) = if ion {
-            (d.li_km, 0.0, 0.015 * d.li_km, Vec4::new(0.30, 0.50, 1.0, d.intensity * 0.7))
+        let (length_km, kind, count, color) = if ion {
+            (d.li_km, 1.0, ION_SPRITES, Vec4::new(0.28, 0.50, 1.0, d.intensity * 0.9))
         } else {
-            (d.ld_km, DUST_CURVATURE, 0.07 * d.ld_km, Vec4::new(1.0, 0.92, 0.75, d.intensity))
+            (d.ld_km, 0.0, DUST_SPRITES, Vec4::new(1.0, 0.92, 0.75, d.intensity))
         };
         let u = TailUniform {
             head: d.pos_rel.extend(length_km as f32),
-            axis0: d.antisun.extend(curvature),
-            lag: (-d.v_hat).extend(end_hw as f32),
+            axis: d.antisun.extend(kind),
+            lag: (-d.v_hat).extend(count as f32),
             color,
-            extra: Vec4::new(0.3 * d.rc_km as f32, 0.0, 0.0, 0.0),
+            extra: Vec4::new(
+                (clock.jd - crate::astro::time::J2000_JD).rem_euclid(1000.0) as f32,
+                d.rc_km as f32,
+                0.0,
+                0.0,
+            ),
         };
         if let Some(mut m) = tail_mats.get_mut(&mh.0) {
             m.u = u;
@@ -365,9 +408,13 @@ fn update_comets(
         if !d.visible {
             continue;
         }
+        // Inside the coma its light is spread all around: clear the view of the nucleus.
+        let depth = (d.pos_rel.length() / d.rc_km as f32).max(1e-6);
+        let outside = 0.04 + 0.96 * ((depth - 0.02) / 1.5).clamp(0.0, 1.0);
         let u = ComaUniform {
             center_r: d.pos_rel.extend(d.rc_km as f32),
-            color: Vec4::new(0.80, 0.95, 0.85, d.intensity * 2.0),
+            color: Vec4::new(0.45, 1.0, 0.72, d.intensity * 1.6 * outside),
+            params: Vec4::new(d.km_per_px as f32, d.rc_km.max(d.km_per_px * 4.0) as f32, 0.0, 0.0),
         };
         if let Some(mut m) = coma_mats.get_mut(&mh.0) {
             m.u = u;
@@ -382,9 +429,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn activity_zero_beyond_5au() {
-        assert_eq!(activity(5.01), 0.0);
-        assert_eq!(activity(6.0), 0.0);
+    fn activity_dies_out_by_10au() {
+        assert!(activity(5.0) > 0.1);
+        assert!(activity(8.0) < activity(6.0));
+        assert_eq!(activity(10.0), 0.0);
         assert_eq!(activity(100.0), 0.0);
     }
 
@@ -419,6 +467,13 @@ mod tests {
         let r2 = coma_radius_km(25.0);
         // sqrt(100) / sqrt(25) = 2
         assert!((r1 / r2 - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tail_points_away_from_the_sun() {
+        let pos = bevy::math::DVec3::new(1.0e8, -4.0e7, 2.0e7);
+        let end = frames::to_render(pos) + antisun(pos).as_dvec3() * 1.0e7;
+        assert!(end.length() > pos.length() + 0.99e7);
     }
 
     #[test]

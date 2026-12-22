@@ -158,7 +158,8 @@ fn update_sun(
         t.rotation = frames::to_render_quat(states.orient[id]).as_quat();
         t.scale = Vec3::splat(r as f32);
         if let Some(mut m) = sun_mats.get_mut(&mh.0) {
-            m.u.params.x = radiance;
+            // An unresolved disk would flash as it crosses pixel boundaries; the glow core takes over.
+            m.u.params.x = radiance * smoothstep(0.4, 1.6, (r / km_per_px) as f32);
             m.u.params.y = (clock.jd - crate::astro::time::J2000_JD) as f32;
         }
     }

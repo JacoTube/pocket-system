@@ -30,6 +30,10 @@ fn vertex(v: Vertex) -> VOut {
     let half = glow.params.y;
     let world = center + (right * v.position.x + up * v.position.y) * half;
     out.clip = view.clip_from_world * vec4<f32>(world, 1.0);
+    // Depth of the near side of the Sun: the glow also covers the photosphere, so that nothing
+    // changes abruptly when the disk shrinks below a pixel.
+    let near = view.clip_from_world * vec4<f32>(center * (1.0 - min(1.05 * glow.params.x / length(center), 0.99)), 1.0);
+    out.clip.z = near.z / near.w * out.clip.w;
     out.q = v.position.xy * half; // km in the glow plane
     return out;
 }

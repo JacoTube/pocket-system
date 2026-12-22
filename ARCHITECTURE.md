@@ -52,13 +52,27 @@ All solar-system lighting is computed analytically in custom WESL shaders (no Be
   below the data resolution. Uranus uses the same pipeline; Neptune and Jupiter use analytic profiles.
 - the Sun: limb-darkened, granulated photosphere plus an additive camera-facing corona/glare quad
   whose size and brightness follow the viewing distance.
-- comets: activity ∝ r⁻⁴ inside 5 AU drives a 1/ρ coma billboard, a straight anti-solar ion tail
-  and a dust tail bent backwards along the orbit (both ribbons placed on the GPU from uniforms).
-- orbits: gizmo line strips with a trail fade, cached per body and refreshed by simulated time;
-  edge-on, oversized and unrelated orbits are faded so they never streak across the view.
+- comets: activity ∝ r⁻⁴, fading out between 6 and 10 AU, drives a 1/ρ coma billboard and two tails
+  made of soft 3D sprites placed on the GPU: straight anti-solar ion rays and a Finson–Probstein fan
+  of dust, visible from every direction.
+- orbits: one GPU ribbon per body with an analytic antialiased profile and a trail fade; vertex positions
+  are split into high and low parts for precision. Edge-on, oversized and unrelated orbits are faded
+  continuously, so nothing pops while the camera moves.
 - stars: Yale Bright Star Catalogue, magnitude → flux, B−V → colour; Milky Way panorama in the
   galactic frame. Sky and belt entities are sorted behind everything in the transparent pass.
 - HDR + bloom + AgX tonemapping; auto-exposure follows the focused body's heliocentric distance.
+
+## Impacts
+- `impact::physics` implements Collins, Melosh & Marcus (2005) in SI units and knows nothing of Bevy.
+- `ImpactScene.clock` counts seconds. While an impact plays the simulation is paused and the clock runs at
+  an exponential pace; the simulated date follows by whole days (after a sunrise if it was night). When
+  nothing plays, the clock follows the simulated date, so that scars age and vanish on date jumps.
+- Everything is a function of that clock: `cloud::Explosion::at(t)` gives the shape of the ray-marched
+  cloud, `aftermath::Aftermath::at(age)` dust, sunlight, temperature and vegetation; particles move
+  in the vertex shader. Jumping to any moment therefore needs no simulation of what came before.
+- Scars (up to 4 per body) and the climate are uniforms of the body material; `body.wesl` draws crater,
+  ejecta, blast, fires, tsunami, snow and dust veil.
+- `direct_camera` steers the camera through `CameraRig::steer` until the user moves it.
 
 ## Modules
 ```
@@ -68,6 +82,7 @@ src/
   catalog/           body definitions (curated data + satellites.json)
   sim/               SimClock, ephemeris systems → BodyState
   render/            body, ring, atmosphere, sun, sky, belt, comet and orbit rendering; mipmaps
+    impact/            impact physics, cloud, particles, aftermath, window
   camera.rs          orbit / fly-to camera
   ui/                egui panels, labels, picking
 assets/

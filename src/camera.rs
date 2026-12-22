@@ -15,6 +15,7 @@ use bevy_egui::input::EguiWantsInput;
 
 use crate::astro::{AU_KM, frames};
 use crate::catalog::{BodyId, BodyKind, Catalog};
+use crate::render::comets;
 use crate::sim::{BodyStates, SimClock, SimSet};
 use crate::state::{CameraCommand, CameraState, MainCamera, Selection};
 
@@ -30,6 +31,28 @@ pub struct View {
     pub dir: DVec3,
     /// Distance from the pivot (km).
     pub distance: f64,
+    /// Which way is up on screen, and the axis horizontal drags orbit about (ecliptic, unit):
+    /// the ecliptic pole, or the local vertical when watching something on a surface.
+    pub up: DVec3,
+    /// `offset`, `dir` and `up` are in the frame of the rotating body, so the camera turns with it.
+    pub fixed: bool,
+}
+
+impl View {
+    /// The same view with its vectors in the ecliptic frame, at the body's current orientation.
+    fn resolved(&self, states: &BodyStates) -> View {
+        if !self.fixed {
+            return *self;
+        }
+        let q = states.orient[self.focus];
+        View {
+            offset: q * self.offset,
+            dir: (q * self.dir).normalize(),
+            up: (q * self.up).normalize(),
+            fixed: false,
+            ..*self
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -49,16 +72,79 @@ pub struct CameraRig {
     /// Free-look offsets (right drag): yaw, pitch in radians.
     pub look: Vec2,
     flight: Option<Flight>,
-    /// Smoothed input velocities for inertia.
+    /// Drag not yet applied (radians), and the orbit speed (radians per second) that carries on after release.
+    orbit_pending: Vec2,
     orbit_vel: Vec2,
     zoom_vel: f32,
+    /// Amplitude of the camera shake (radians).
+    shake: f32,
+    /// The user has moved the camera since the last flight: leave it alone.
+    touched: bool,
 }
 
 impl CameraRig {
     fn new(view: View) -> Self {
-        Self { view, look: Vec2::ZERO, flight: None, orbit_vel: Vec2::ZERO, zoom_vel: 0.0 }
+        Self {
+            view,
+            look: Vec2::ZERO,
+            flight: None,
+            orbit_pending: Vec2::ZERO,
+            orbit_vel: Vec2::ZERO,
+            zoom_vel: 0.0,
+            shake: 0.0,
+            touched: false,
+        }
     }
 }
+
+impl CameraRig {
+    /// Points the camera at its pivot from ecliptic longitude/latitude (degrees), scaling the distance.
+    pub fn set_direction(&mut self, lon_deg: f64, lat_deg: f64, distance_factor: f64) {
+        self.view.dir = dir_from_angles(lon_deg.to_radians(), lat_deg.to_radians());
+        self.view.distance *= distance_factor;
+    }
+
+    /// Shakes the view (radians), dying out over a second or two.
+    pub fn shake(&mut self, amplitude: f32) {
+        self.shake = self.shake.max(amplitude);
+    }
+
+    /// Whether an automatic camera may move the view: no flight under way and no input from the user.
+    pub fn is_free(&self) -> bool {
+        self.flight.is_none() && !self.touched
+    }
+
+    /// Whether the user has taken the camera out of the automatic direction.
+    pub fn is_touched(&self) -> bool {
+        self.touched
+    }
+
+    /// Hands the camera back to the automatic direction after the user has moved it.
+    pub fn release(&mut self) {
+        self.touched = false;
+    }
+
+    /// Eases the current view toward another one of the same body (`k` in 0-1 for this frame).
+    pub fn steer(&mut self, to: View, k: f64) {
+        let v = &mut self.view;
+        if v.focus != to.focus || v.fixed != to.fixed {
+            *v = to;
+            return;
+        }
+        v.offset = v.offset.lerp(to.offset, k);
+        v.dir = slerp_dir(v.dir, to.dir, k);
+        v.up = slerp_dir(v.up, to.up, k);
+        v.distance = (v.distance.ln() * (1.0 - k) + to.distance.ln() * k).exp();
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+}
+
+/// The systems that move the camera, in `Update`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CameraSet;
 
 pub struct CameraPlugin;
 
@@ -66,7 +152,7 @@ impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CameraState>().add_systems(Startup, setup_camera).add_systems(
             Update,
-            (keyboard_controls, handle_commands, mouse_controls, update_camera).chain().after(SimSet),
+            (keyboard_controls, handle_commands, mouse_controls, update_camera).chain().in_set(CameraSet).after(SimSet),
         );
     }
 }
@@ -94,12 +180,28 @@ pub fn body_view(catalog: &Catalog, states: &BodyStates, id: BodyId) -> View {
     // Frame bright ring systems (Saturn's reach 2.4 R), not faint dusty halos.
     let extent = b.rings.map_or(r_max, |r| r.outer_km.min(2.4 * r_max).max(r_max) * 0.8);
     let mut distance = extent / (half * 0.55).tan();
-    // Active comets: step back to show the coma and tails (activity starts inside ~3 AU).
-    if b.kind == BodyKind::Comet && states.pos[id].length() < 3.0 * AU_KM {
-        distance = distance.max(2.5e7);
+    // Active comets: step back and look from the side, to show the coma and the tails.
+    let tail_km = if b.kind == BodyKind::Comet {
+        comets::ion_tail_length_km(comets::activity(states.pos[id].length() / AU_KM))
+    } else {
+        0.0
+    };
+    if tail_km > 5.0e6 {
+        distance = distance.max(tail_km * 1.2);
+        let to_sun = (-states.pos[id]).normalize_or(DVec3::X);
+        let across = DQuat::from_axis_angle(DVec3::Z, 100f64.to_radians()) * to_sun;
+        let dir = (across + DVec3::Z * 0.45).normalize();
+        return View { focus: id, offset: DVec3::ZERO, dir, distance, up: DVec3::Z, fixed: false };
     }
     if b.kind == BodyKind::Star {
-        return View { focus: id, offset: DVec3::ZERO, dir: dir_from_angles(-0.6, 0.35), distance: distance * 1.5 };
+        return View {
+            focus: id,
+            offset: DVec3::ZERO,
+            dir: dir_from_angles(-0.6, 0.35),
+            distance: distance * 1.5,
+            up: DVec3::Z,
+            fixed: false,
+        };
     }
     let to_sun = (-states.pos[id]).normalize_or(DVec3::X);
     let p = pole(states, id);
@@ -109,7 +211,7 @@ pub fn body_view(catalog: &Catalog, states: &BodyStates, id: BodyId) -> View {
     let side = if p.dot(to_sun) >= 0.0 { 1.0 } else { -1.0 };
     let lift = if b.rings.is_some() { 0.55 } else { 0.25 };
     let dir = (lit + p * side * lift).normalize();
-    View { focus: id, offset: DVec3::ZERO, dir, distance }
+    View { focus: id, offset: DVec3::ZERO, dir, distance, up: DVec3::Z, fixed: false }
 }
 
 fn feature_view(catalog: &Catalog, states: &BodyStates, id: BodyId, lat_deg: f64, lon_deg: f64) -> View {
@@ -118,7 +220,7 @@ fn feature_view(catalog: &Catalog, states: &BodyStates, id: BodyId, lat_deg: f64
     let local = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
     let dir = (states.orient[id] * local).normalize();
     let r = b.mean_radius_km;
-    View { focus: id, offset: DVec3::ZERO, dir, distance: r * 1.9 }
+    View { focus: id, offset: DVec3::ZERO, dir, distance: r * 1.9, up: DVec3::Z, fixed: false }
 }
 
 fn ring_view(catalog: &Catalog, states: &BodyStates, id: BodyId, radius_km: f64) -> View {
@@ -132,7 +234,7 @@ fn ring_view(catalog: &Catalog, states: &BodyStates, id: BodyId, radius_km: f64)
     // Look down at ~30° on the lit face, from outside the pivot toward the planet.
     let dir = (p * side * 0.6 + az * 0.5 + az.cross(p) * 0.4).normalize();
     let _ = catalog;
-    View { focus: id, offset, dir, distance: (radius_km * 0.18).max(2_000.0) }
+    View { focus: id, offset, dir, distance: (radius_km * 0.18).max(2_000.0), up: DVec3::Z, fixed: false }
 }
 
 fn system_view(catalog: &Catalog, states: &BodyStates, id: BodyId) -> View {
@@ -144,7 +246,14 @@ fn system_view(catalog: &Catalog, states: &BodyStates, id: BodyId) -> View {
     let p = if catalog.body(id).kind == BodyKind::Star { DVec3::Z } else { pole(states, id) };
     let to_sun = (-states.pos[id]).normalize_or(DVec3::X);
     let dir = (to_sun * 0.6 + p * 0.8).normalize();
-    View { focus: id, offset: DVec3::ZERO, dir, distance: reach * 1.15 / (FOV_Y as f64 * 0.5).tan() }
+    View {
+        focus: id,
+        offset: DVec3::ZERO,
+        dir,
+        distance: reach * 1.15 / (FOV_Y as f64 * 0.5).tan(),
+        up: DVec3::Z,
+        fixed: false,
+    }
 }
 
 fn overview(catalog: &Catalog) -> View {
@@ -154,6 +263,8 @@ fn overview(catalog: &Catalog) -> View {
         offset: DVec3::ZERO,
         dir: dir_from_angles(-1.9, 0.95),
         distance: 6.5 * AU_KM / (FOV_Y as f64 * 0.5).tan(),
+        up: DVec3::Z,
+        fixed: false,
     }
 }
 
@@ -196,20 +307,31 @@ fn handle_commands(
             CameraCommand::FlyToRing { body, radius_km } => ring_view(&catalog, &states, body, radius_km),
             CameraCommand::FrameSystem(id) => system_view(&catalog, &states, id),
             CameraCommand::Overview => overview(&catalog),
+            CameraCommand::FlyToImpact { body, dir_local, distance_km, pivot_local, up_local } => View {
+                focus: body,
+                offset: pivot_local,
+                dir: dir_local.normalize(),
+                distance: distance_km,
+                up: up_local,
+                fixed: true,
+            },
         };
         selection.selected = Some(to.focus);
         start_flight(&mut rig, &states, cam.rotation, &mut state, to);
+        // Flying elsewhere while an impact plays takes the camera out of the automatic direction.
+        rig.touched = !matches!(cmd, CameraCommand::FlyToImpact { .. });
     }
 }
 
 fn start_flight(rig: &mut CameraRig, states: &BodyStates, rot: Quat, state: &mut CameraState, to: View) {
     let from_focus = rig.view.focus;
     let from_rel = state.position - states.pos[from_focus];
-    let d0 = (state.position - (states.pos[to.focus] + to.offset)).length().max(1e-3);
+    let d0 = (state.position - (states.pos[to.focus] + to.resolved(states).offset)).length().max(1e-3);
     let ratio = (d0 / to.distance.max(1e-3)).ln().abs() as f32;
-    let angle = from_rel.normalize_or(DVec3::X).angle_between(to.dir) as f32;
+    let angle = from_rel.normalize_or(DVec3::X).angle_between(to.resolved(states).dir) as f32;
     let duration = (1.2 + 0.32 * ratio + 0.4 * angle).clamp(1.2, 7.0);
     rig.flight = Some(Flight { from_focus, from_rel, from_rot: rot, to, t: 0.0, duration });
+    rig.orbit_pending = Vec2::ZERO;
     rig.orbit_vel = Vec2::ZERO;
     rig.zoom_vel = 0.0;
 }
@@ -316,26 +438,35 @@ fn mouse_controls(
         // Any manual input cancels nothing; it is ignored until the flight ends.
         return;
     }
-    // Inertia: blend toward the input, decay when idle.
-    if buttons.pressed(MouseButton::Left) && !over_ui {
-        rig.orbit_vel = orbit_in;
-    } else {
-        rig.orbit_vel *= (-dt * 6.0).exp();
+    if zoom_in != 0.0 || orbit_in.length_squared() > 1e-9 {
+        rig.touched = true;
     }
+    // The mouse reports in bursts that do not line up with the frames: spread the drag over the next
+    // few frames (~40 ms) so the view turns evenly, and keep coasting after release.
+    let v = if buttons.pressed(MouseButton::Left) && !over_ui {
+        rig.orbit_pending += orbit_in;
+        let step = rig.orbit_pending * (1.0 - (-dt * 25.0).exp());
+        rig.orbit_pending -= step;
+        let k = 1.0 - (-dt * 20.0).exp();
+        let speed = step / dt.max(1e-4);
+        rig.orbit_vel = rig.orbit_vel.lerp(speed, k);
+        step
+    } else {
+        rig.orbit_pending = Vec2::ZERO;
+        rig.orbit_vel *= (-dt * 6.0).exp();
+        rig.orbit_vel * dt
+    };
     rig.zoom_vel = rig.zoom_vel * (-dt * 9.0).exp() + zoom_in * 0.22;
-    let v = rig.orbit_vel;
-    if v.length_squared() > 1e-10 {
-        // Orbit about the ecliptic pole (yaw) and the camera's right axis (pitch).
-        let dir = rig.view.dir;
-        let yaw = DQuat::from_rotation_z(-v.x as f64);
-        let right = DVec3::Z.cross(dir).normalize_or(DVec3::X);
-        let mut new_dir = yaw * dir;
-        let pitched = DQuat::from_axis_angle(yaw * right, v.y as f64) * new_dir;
-        // Keep away from the poles to avoid flipping.
-        if pitched.z.abs() < 0.995 {
-            new_dir = pitched;
-        }
-        rig.view.dir = new_dir.normalize();
+    if v.length_squared() > 1e-14 {
+        // Orbit about the view's vertical (yaw) and the camera's right axis (pitch), stopping short
+        // of the poles.
+        let (dir, up) = (rig.view.dir, rig.view.up);
+        let right = up.cross(dir).normalize_or(up.any_orthonormal_vector());
+        let flat = right.cross(up);
+        let elevation = dir.dot(up).clamp(-1.0, 1.0).asin();
+        let elevation = (elevation + v.y as f64).clamp(-1.52, 1.52);
+        let level = DQuat::from_axis_angle(up, -v.x as f64) * flat;
+        rig.view.dir = (level * elevation.cos() + up * elevation.sin()).normalize();
     }
 }
 
@@ -370,24 +501,26 @@ fn update_camera(
     }
 
     let pivot = |v: &View| states.pos[v.focus] + v.offset;
-    let up_r = Vec3::Y; // ecliptic north in render space
+    let up_of = |v: &View| frames::to_render(v.up).as_vec3();
+    let now = rig.view.resolved(&states);
 
     let (position, rotation) = if let Some(f) = rig.flight.as_mut() {
         f.t += dt / f.duration;
+        let to = f.to.resolved(&states);
         let t = f.t.min(1.0) as f64;
         // Smootherstep easing.
         let s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-        let target = pivot(&f.to);
+        let target = pivot(&to);
         let start = states.pos[f.from_focus] + f.from_rel;
         let rel0 = start - target;
         let d0 = rel0.length().max(1e-3);
         let dir0 = rel0 / d0;
-        let d1 = f.to.distance;
+        let d1 = to.distance;
         let dist = (d0.ln() * (1.0 - s) + d1.ln() * s).exp();
-        let dir = slerp_dir(dir0, f.to.dir, s);
+        let dir = slerp_dir(dir0, to.dir, s);
         let pos = target + dir * dist;
         let look =
-            Transform::default().looking_to(frames::to_render(target - pos).as_vec3().normalize(), up_r).rotation;
+            Transform::default().looking_to(frames::to_render(target - pos).as_vec3().normalize(), up_of(&to)).rotation;
         let k = smoothstep(0.0, 0.35, t as f32);
         let rot = f.from_rot.slerp(look, k);
         if f.t >= 1.0 {
@@ -397,9 +530,8 @@ fn update_camera(
         }
         (pos, rot)
     } else {
-        let p = pivot(&rig.view);
-        let pos = p + rig.view.dir * rig.view.distance;
-        let base = Transform::default().looking_to(frames::to_render(-rig.view.dir).as_vec3(), up_r).rotation;
+        let pos = pivot(&now) + now.dir * now.distance;
+        let base = Transform::default().looking_to(frames::to_render(-now.dir).as_vec3(), up_of(&now)).rotation;
         let rot = base * Quat::from_euler(EulerRot::YXZ, rig.look.x, rig.look.y, 0.0);
         (pos, rot)
     };
@@ -416,8 +548,17 @@ fn update_camera(
         }
     }
 
+    // The ground shakes: a few incommensurate oscillations dying out.
+    rig.shake *= (-dt * 1.5).exp();
+    let shake = if rig.shake > 1e-5 {
+        let t = time.elapsed_secs();
+        let wobble = |a: f32, b: f32| ((t * a).sin() + (t * b + 1.3).sin()) * 0.5 * rig.shake;
+        Quat::from_euler(EulerRot::YXZ, wobble(47.0, 71.0), wobble(53.0, 83.0), wobble(31.0, 59.0) * 0.7)
+    } else {
+        Quat::IDENTITY
+    };
     transform.translation = Vec3::ZERO;
-    transform.rotation = rotation;
+    transform.rotation = rotation * shake;
 
     // Dynamic near plane: a fraction of the distance to the nearest surface (or ring plane).
     let mut nearest = f64::MAX;
@@ -425,6 +566,15 @@ fn update_camera(
         let rel = position - states.pos[id];
         let alt = rel.length() - b.radii_km.max_element();
         nearest = nearest.min(alt);
+        // Seen from outside, an atmosphere is a shell in front of the ground.
+        if let Some(a) = b.atmosphere {
+            // Measured like the shader does, from the ellipsoid: using the equatorial radius would
+            // clip the shell away just above it at middle latitudes.
+            let mean = b.mean_radius_km;
+            let scaled = states.orient[id].inverse() * rel * mean / b.radii_km;
+            let above = scaled.length() - mean - a.height_km as f64;
+            nearest = nearest.min(if above > 0.0 { above * 0.8 } else { alt });
+        }
         if let Some(rings) = b.rings {
             let p = pole(&states, id);
             let h = rel.dot(p).abs();

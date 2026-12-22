@@ -8,7 +8,7 @@ pub mod settings;
 pub mod time_bar;
 
 use bevy::prelude::*;
-use bevy_egui::{EguiPlugin, EguiPrimaryContextPass};
+use bevy_egui::{EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass};
 
 /// System sets for ordering UI systems within `EguiPrimaryContextPass`.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -27,6 +27,16 @@ impl Plugin for UiPlugin {
         if !app.is_plugin_added::<EguiPlugin>() {
             app.add_plugins(EguiPlugin::default());
         }
+        // The UI pass runs in PostUpdate. Labels project bodies with the camera's
+        // GlobalTransform and projection, so the pass must come after both are updated for
+        // this frame; left unordered, labels used last frame's camera on some frames and
+        // this frame's on others, and shook while the camera moved.
+        app.configure_sets(
+            PostUpdate,
+            EguiPostUpdateSet::EndPass
+                .after(bevy::transform::TransformSystems::Propagate)
+                .after(bevy::camera::CameraUpdateSystems),
+        );
         app.configure_sets(
             EguiPrimaryContextPass,
             (
@@ -38,11 +48,11 @@ impl Plugin for UiPlugin {
             EguiPrimaryContextPass,
             (
                 apply_theme.before(UiSet::Labels),
-                labels::label_and_pick_system.in_set(UiSet::Labels),
-                time_bar::time_bar_system.in_set(UiSet::Windows),
-                explorer::explorer_system.in_set(UiSet::Windows),
-                info::info_window_system.in_set(UiSet::Windows),
-                settings::settings_windows_system.in_set(UiSet::Windows),
+                labels::label_and_pick_system.in_set(UiSet::Labels).run_if(not(crate::impact::is_immersive)),
+                time_bar::time_bar_system.in_set(UiSet::Windows).run_if(not(crate::impact::is_immersive)),
+                (explorer::explorer_system, info::info_window_system, settings::settings_windows_system)
+                    .in_set(UiSet::Windows)
+                    .run_if(not(crate::impact::is_immersive)),
             ),
         );
     }

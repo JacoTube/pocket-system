@@ -4,6 +4,7 @@ mod astro;
 mod camera;
 mod catalog;
 mod data;
+mod impact;
 mod render;
 mod sim;
 mod state;
@@ -63,6 +64,12 @@ struct Cli {
     ev: f32,
     no_ui: bool,
     no_orbits: bool,
+    /// Camera direction from the focus: longitude, latitude (°, ecliptic) and distance factor.
+    view: Option<[f64; 3]>,
+    /// Impact on the focused body: lat, lon, diameter (m), density (kg/m³), speed (km/s), angle (°).
+    impact: Option<[f64; 6]>,
+    /// Impact times (s) to freeze at; with several, one numbered screenshot is saved for each.
+    impact_times: Vec<f64>,
 }
 
 fn parse_cli() -> Cli {
@@ -89,6 +96,21 @@ fn parse_cli() -> Cli {
             "--system" => cli.system = true,
             "--overview" => cli.overview = true,
             "--ev" => cli.ev = next(&mut i).parse().unwrap_or(0.0),
+            "--view" => {
+                let v: Vec<f64> = next(&mut i).split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                cli.view = match v[..] {
+                    [az, el] => Some([az, el, 1.0]),
+                    [az, el, k] => Some([az, el, k]),
+                    _ => None,
+                };
+            }
+            "--impact" => {
+                let v: Vec<f64> = next(&mut i).split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                cli.impact = v.try_into().ok();
+            }
+            "--impact-time" => {
+                cli.impact_times = next(&mut i).split(',').filter_map(|s| s.trim().parse().ok()).collect();
+            }
             "--no-ui" => cli.no_ui = true,
             "--no-orbits" => cli.no_orbits = true,
             "--no-vsync" => cli.no_vsync = true,
@@ -116,7 +138,9 @@ fn parse_cli() -> Cli {
             "-h" | "--help" => {
                 println!(
                     "pocket-system [--focus BODY] [--ring KM] [--feature LAT,LON] [--system] [--overview]\n       \
-                     [--date YYYY-MM-DD[THH:MM]] [--ev EV] [--size WxH] [--screenshot FILE.png [--frames N]] [--no-ui] [--no-orbits] [--no-vsync]"
+                     [--date YYYY-MM-DD[THH:MM]] [--ev EV] [--size WxH] [--screenshot FILE.png [--frames N]] [--no-ui] [--no-orbits] [--no-vsync]\n       \
+                     [--view LON,LAT[,DISTANCE_FACTOR]]\n       \
+                     [--impact LAT,LON,DIAMETER_M,DENSITY,KM_S,ANGLE [--impact-time SECONDS[,SECONDS...]]]"
                 );
                 std::process::exit(0);
             }
@@ -188,6 +212,7 @@ fn main() {
         .add_message::<CameraCommand>()
         .add_plugins((sim::SimPlugin, camera::CameraPlugin, render::PocketSystemRenderPlugin))
         .add_plugins(ui::UiPlugin)
+        .add_plugins(impact::ImpactPlugin)
         .add_systems(Update, scripted_view)
         .run();
 }
@@ -201,8 +226,18 @@ fn scripted_view(
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
     mut settings: ResMut<ViewSettings>,
+    mut impact: ResMut<impact::ImpactSettings>,
+    mut scene: ResMut<impact::ImpactScene>,
+    mut launch: MessageWriter<impact::LaunchImpact>,
+    mut rig: ResMut<camera::CameraRig>,
 ) {
     *frame += 1;
+    // Once the flight has ended, turn to the requested direction.
+    if *frame == cli.frames.saturating_sub(60)
+        && let Some([az, el, k]) = cli.view
+    {
+        rig.set_direction(az, el, k);
+    }
     if *frame == 3 {
         if cli.overview {
             out.write(CameraCommand::Overview);
@@ -218,17 +253,44 @@ fn scripted_view(
             };
             out.write(cmd);
         }
+        if let (Some(v), Some(id)) = (cli.impact, cli.focus.as_deref().and_then(|k| catalog.get(k))) {
+            let [lat, lon, diameter, density, speed, angle] = v;
+            impact.target = Some(id);
+            impact.open = true;
+            (impact.lat_deg, impact.lon_deg) = (lat, lon);
+            (impact.diameter_m, impact.density) = (diameter, density);
+            (impact.velocity_km_s, impact.angle_deg) = (speed, angle);
+            scene.freeze_at = cli.impact_times.first().copied();
+            launch.write(impact::LaunchImpact);
+        }
         if cli.no_ui {
             settings.show_labels = false;
             settings.show_ui = false;
         }
     }
-    if let Some(path) = &cli.screenshot {
-        if *frame == cli.frames {
-            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
-        }
-        if *frame == cli.frames + 15 {
-            exit.write(AppExit::Success);
-        }
+    let Some(path) = &cli.screenshot else { return };
+    // One shot, or one per requested impact time (40 frames apart).
+    const GAP: u32 = 40;
+    let shots = cli.impact_times.len().max(1) as u32;
+    if *frame < cli.frames {
+        return;
+    }
+    let (shot, phase) = ((*frame - cli.frames) / GAP, (*frame - cli.frames) % GAP);
+    if shot < shots && phase == 0 {
+        let file = if shots == 1 {
+            path.clone()
+        } else {
+            let (stem, ext) = path.rsplit_once('.').unwrap_or((path, "png"));
+            format!("{stem}-{shot}.{ext}")
+        };
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(file));
+    }
+    if phase == 10
+        && let Some(&t) = cli.impact_times.get(shot as usize + 1)
+    {
+        scene.freeze_at = Some(t);
+    }
+    if shot + 1 == shots && phase == 25 {
+        exit.write(AppExit::Success);
     }
 }

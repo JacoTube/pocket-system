@@ -23,6 +23,8 @@ pub struct AtmoUniform {
     pub mie: Vec4,
     pub absorb: Vec4,
     pub params: Vec4,
+    /// Dust veil high in the atmosphere after an impact: rgb tint of the scattered light, w cover 0..1.
+    pub dust: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -87,6 +89,7 @@ fn spawn_atmospheres(
             mie: (Vec3::from_array(a.mie_color) * a.mie).extend(a.mie_scale_km),
             absorb: Vec3::from_array(a.absorption).extend(a.mie_g),
             params: Vec4::new(1.0, a.height_km, 1.0, 1.0),
+            dust: Vec4::ZERO,
         };
         let handle = materials.add(AtmosphereMaterial { u });
         commands.spawn((
@@ -106,6 +109,7 @@ fn update_atmospheres(
     states: Res<BodyStates>,
     cam: Res<CameraState>,
     settings: Res<ViewSettings>,
+    impacts: Res<crate::impact::ImpactScene>,
     windows: Query<&Window>,
     mut q: Query<(&AtmosphereShell, &MeshMaterial3d<AtmosphereMaterial>, &mut Transform, &mut Visibility)>,
     mut materials: ResMut<Assets<AtmosphereMaterial>>,
@@ -121,7 +125,10 @@ fn update_atmospheres(
         let b = catalog.body(id);
         let rel = states.pos[id] - cam.position;
         let px = b.radii_km.max_element() / rel.length().max(1.0) * px_per_rad;
-        let visible = settings.show_atmospheres && px > 2.0 && !(b.key == "venus" && !settings.venus_clouds);
+        let visible = settings.show_atmospheres
+            && px > 2.0
+            && !impacts.destroyed.contains(&id)
+            && !(b.key == "venus" && !settings.venus_clouds);
         let want = if visible { Visibility::Visible } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
@@ -134,6 +141,17 @@ fn update_atmospheres(
         let Some(mut m) = materials.get_mut(&mh.0) else { continue };
         let inv = states.orient[id].inverse();
         m.u.sun_local = (inv * -states.pos[id]).as_vec3().extend(SUN_RADIUS_KM);
+        m.u.dust = impacts.climate(id).map_or(Vec4::ZERO, |(c, s, _)| {
+            let soot = s.aftermath.as_ref().map_or(0.0, |a| a.fire) as f32;
+            Vec3::new(0.40, 0.25, 0.14)
+                .lerp(Vec3::new(0.13, 0.08, 0.05), soot)
+                .extend(1.0 - (-0.35 * c.tau).exp() as f32)
+        });
+        // Rock vapour above a magma ocean.
+        if let Some(g) = impacts.global.get(&id).filter(|g| g.magma > 0.0 && impacts.clock > g.magma_t0) {
+            let spread = ((impacts.clock - g.magma_t0) / 1800.0).min(1.0) as f32 * g.magma.min(1.0);
+            m.u.dust = Vec3::new(0.34, 0.13, 0.055).extend(0.9 * spread).max(m.u.dust);
+        }
         m.u.params.x = (exposure * (AU_KM / states.pos[id].length().max(1.0)).powi(2)) as f32;
     }
 }

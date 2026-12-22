@@ -16,6 +16,7 @@ struct Atmo {
     mie: vec4<f32>,        // rgb: β_M · colour (1/km), w: scale height km
     absorb: vec4<f32>,     // rgb: absorption at the surface (1/km), w: Mie asymmetry g
     params: vec4<f32>,     // x: irradiance, y: top height km, z: shell scale (top/mean), w: intensity
+    dust: vec4<f32>,       // veil after an impact: rgb tint of the scattered light, w cover
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> atmo: Atmo;
@@ -51,6 +52,13 @@ fn vertex(v: Vertex) -> VOut {
     out.p = to_sphere(v.position * shell);
     let cam_local = (get_local_from_world(v.instance_index) * vec4<f32>(view.world_position, 1.0)).xyz;
     out.cam = to_sphere(cam_local * shell);
+    // From inside, only the far half of the shell is drawn, and the ground hides most of it. The
+    // fragment shader already ends the ray at the ground, so draw it in front of everything
+    // (reversed depth: 1 is nearest) to get the haze between the camera and the ground.
+    let top = atmo.radii.w + atmo.params.y;
+    if (dot(out.cam, out.cam) <= top * top && out.clip.w > 0.0) {
+        out.clip.z = out.clip.w * 0.9999;
+    }
     return out;
 }
 
@@ -120,6 +128,8 @@ fn fragment(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     let g2 = g * g;
     let phase_m = 3.0 / (8.0 * PI) * ((1.0 - g2) * (1.0 + mu * mu)) / ((2.0 + g2) * pow(max(1.0 + g2 - 2.0 * g * mu, 1e-4), 1.5));
 
+    // From low altitude the haze over the ground would drown everything: use the air of a very clear day.
+    let clarity = mix(0.35, 1.0, smoothstep(0.2, 3.0, (length(cam) - atmo.radii.w) / atmo.params.y));
     let ds = (t1 - t0) / f32(VIEW_STEPS);
     let jitter = ign(in.clip.xy);
     var od_view = vec3<f32>(0.0);
@@ -129,11 +139,11 @@ fn fragment(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
         let t = t0 + (f32(i) + jitter) * ds;
         let p = cam + d * t;
         let dens = densities(p);
-        let ext = extinction(dens) * ds;
+        let ext = extinction(dens) * ds * clarity;
         let od_sun = sun_depth(p, l, top);
         let tr = exp(-(od_view + ext * 0.5 + od_sun));
-        rayleigh += tr * dens.x * ds;
-        mie += tr * dens.y * ds;
+        rayleigh += tr * dens.x * ds * clarity;
+        mie += tr * dens.y * ds * clarity;
         od_view += ext;
     }
     // Multiple scattering, approximated: in optically thick hazes (Titan, Venus) light diffuses
@@ -143,7 +153,8 @@ fn fragment(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     let iso = 1.0 / (4.0 * PI);
     let phase_r_eff = phase_r + iso * ms;
     let phase_m_eff = mix(phase_m, iso, min(ms * 0.25, 0.6)) * (1.0 + ms);
-    let inscatter = (rayleigh * atmo.rayleigh.rgb * phase_r_eff + mie * atmo.mie.rgb * phase_m_eff) * atmo.params.x * atmo.params.w;
+    let inscatter = (rayleigh * atmo.rayleigh.rgb * phase_r_eff + mie * atmo.mie.rgb * phase_m_eff) * atmo.params.x * atmo.params.w
+        * mix(vec3<f32>(1.0), atmo.dust.rgb, atmo.dust.w);
     let transmittance = exp(-od_view);
     let alpha = 1.0 - dot(transmittance, vec3<f32>(1.0 / 3.0));
     return vec4<f32>(inscatter, alpha);

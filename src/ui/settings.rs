@@ -92,8 +92,16 @@ pub fn settings_windows_system(
                     ui.label("Zoom in/out");
                     ui.end_row();
 
+                    ui.label("Click:");
+                    ui.label("Select body (empty space: deselect)");
+                    ui.end_row();
+
                     ui.label("Double-click:");
                     ui.label("Fly to body");
+                    ui.end_row();
+
+                    ui.label("Esc:");
+                    ui.label("Deselect");
                     ui.end_row();
 
                     ui.label("F:");
@@ -140,8 +148,8 @@ pub fn settings_windows_system(
                     ui.label("Focus Sun");
                     ui.end_row();
 
-                    ui.label("Esc:");
-                    ui.label("Clear selection");
+                    ui.label("I:");
+                    ui.label("Impact simulator");
                     ui.end_row();
                 });
 

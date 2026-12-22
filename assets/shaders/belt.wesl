@@ -148,8 +148,10 @@ fn vertex(v: VertexInput) -> VOut {
         col = vec3<f32>(0.65, 0.75, 1.0);
     }
 
-    // ---- Sprite offset in screen space
-    clip = vec4<f32>(clip.xy + v.uv * (u.params.z * (0.55 + 0.45 * sqrt(min(flux, 1.0)))) * 2.0 / view.viewport.zw * clip.w, clip.z, clip.w);
+    // ---- Sprite: a Gaussian spot wide enough (sigma >= 0.7 px) for the pixel grid to sample it
+    // evenly. Anything sharper twinkles as it crosses pixel boundaries while the camera moves.
+    let sigma = 0.70 + 0.22 * sqrt(min(flux, 1.0));
+    clip = vec4<f32>(clip.xy + v.uv * (sigma * 3.0) * 2.0 / view.viewport.zw * clip.w, clip.z, clip.w);
 
     // ---- If not visible, degenerate the quad (culled by zero area)
     if (u.params.w < 0.5) {
@@ -166,7 +168,7 @@ fn vertex(v: VertexInput) -> VOut {
 @fragment
 fn fragment(in: VOut) -> @location(0) vec4<f32> {
     let d2 = dot(in.uv, in.uv);
-    let a = exp(-d2 * 4.0) * smoothstep(1.0, 0.7, d2);
+    let a = 0.30 * exp(-4.5 * d2);
 
     return vec4<f32>(in.color * in.flux * a, 0.0);
 }

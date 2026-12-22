@@ -12,6 +12,8 @@ pub fn explorer_system(
     catalog: Option<Res<Catalog>>,
     mut selection: ResMut<Selection>,
     mut camera_commands: MessageWriter<CameraCommand>,
+    // The query must outlive the frame: egui is immediate mode.
+    mut search_text: Local<String>,
 ) -> Result {
     let Some(catalog) = catalog else { return Ok(()) };
     let ctx = contexts.ctx_mut()?;
@@ -24,15 +26,17 @@ pub fn explorer_system(
         .collapsible(true)
         .show(ctx, |ui| {
             // Search box
-            let mut search_text = String::new();
             ui.horizontal(|ui| {
                 ui.label("🔍");
-                ui.text_edit_singleline(&mut search_text);
+                ui.add(egui::TextEdit::singleline(&mut *search_text).hint_text("Search bodies"));
+                if !search_text.is_empty() && ui.small_button("✖").on_hover_text("Clear").clicked() {
+                    search_text.clear();
+                }
             });
 
-            if !search_text.is_empty() {
+            if !search_text.trim().is_empty() {
                 // Search mode: flat list of matching bodies
-                let query = search_text.to_lowercase();
+                let query = search_text.trim().to_lowercase();
                 let mut matches: Vec<&crate::catalog::Body> =
                     catalog.bodies.iter().filter(|b| b.name.to_lowercase().contains(&query)).collect();
                 matches.sort_by(|a, b| a.name.cmp(&b.name));

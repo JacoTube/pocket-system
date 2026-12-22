@@ -16,6 +16,15 @@ shown in its Info panel.
   NASA PDS Ring-Moon Systems Node (public domain).
 - **Stars** — Yale Bright Star Catalogue, 5th revised ed. (Hoffleit & Warren 1991), via CDS.
 
+## Impacts
+- **Impact effects** — G. S. Collins, H. J. Melosh & R. A. Marcus (2005), *Earth Impact Effects
+  Program*, Meteoritics & Planetary Science 40, 817–840.
+- **Climate aftermath**, used to anchor a simplified model — L. Dai & A. Timmermann (2025), climatic and
+  ecological response to a Bennu-type collision, Science Advances; J. Brugger, G. Feulner & S. Petri (2017),
+  *Baby, it's cold outside*, Geophysical Research Letters 44, 419–427; C. G. Bardeen et al. (2017), *On
+  transient climate change at the Cretaceous–Paleogene boundary due to atmospheric soot injections*,
+  PNAS 114, E7415–E7424.
+
 ## Maps (textures)
 - **Solar System Scope** (https://www.solarsystemscope.com/textures/) — Sun, Mercury, Venus, Earth
   (day, night, clouds, specular), Moon, Mars, Jupiter, Saturn, Uranus, Neptune, Milky Way.

@@ -17,8 +17,9 @@ pub fn info_window_system(
     states: Option<Res<BodyStates>>,
     clock: Option<Res<SimClock>>,
     camera_state: Option<Res<CameraState>>,
-    selection: Res<Selection>,
+    mut selection: ResMut<Selection>,
     mut camera_commands: MessageWriter<CameraCommand>,
+    mut impact: ResMut<crate::impact::ImpactSettings>,
 ) -> Result {
     let Some(catalog) = catalog else { return Ok(()) };
     let Some(selected_id) = selection.selected else { return Ok(()) };
@@ -30,7 +31,10 @@ pub fn info_window_system(
     let screen_width = ctx.content_rect().width();
     let info_x = (screen_width - 372.0_f32).max(300.0);
 
+    // Closing the window deselects the body.
+    let mut open = true;
     egui::Window::new("Info")
+        .open(&mut open)
         .default_pos([info_x, 12.0])
         .default_height(ctx.content_rect().height() - 140.0)
         .default_width(360.0)
@@ -51,6 +55,12 @@ pub fn info_window_system(
                 ui.horizontal(|ui| {
                     if ui.button("Fly to").clicked() {
                         camera_commands.write(CameraCommand::FlyTo(selected_id));
+                    }
+
+                    if crate::impact::can_target(&catalog, selected_id)
+                        && ui.button("☄ Impact").on_hover_text("Throw an asteroid at it (I)").clicked()
+                    {
+                        impact.open = true;
                     }
 
                     let children = catalog.children(selected_id);
@@ -448,6 +458,10 @@ pub fn info_window_system(
                 }
             });
         });
+
+    if !open {
+        selection.selected = None;
+    }
 
     Ok(())
 }

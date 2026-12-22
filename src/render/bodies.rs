@@ -33,6 +33,26 @@ pub struct BodyUniform {
     pub planetshine: Vec4,
     pub ring: Vec4,
     pub ring_level: Vec4,
+    /// Impact craters (see `crate::impact::surface`): xyz unit centre (body-fixed), w final radius km (0 = none).
+    pub craters: [Vec4; 4],
+    /// x: age s (impact time since contact), y: final depth km, z: rim height km, w: transient radius km.
+    pub crater_a: [Vec4; 4],
+    /// x: formation time s, y: melt glow 0..1, z: air-blast front speed km/s (0 = airless), w: blast max radius km.
+    pub crater_b: [Vec4; 4],
+    /// x: fire (thermal ignition) radius km, y: seismic magnitude (0 = none), z: surface gravity km/s², w: ray seed.
+    pub crater_c: [Vec4; 4],
+    /// Fireball lighting the ground: x radius km, y time of maximum s, z height km.
+    pub crater_d: [Vec4; 4],
+    /// Dust veil: x optical depth, y and z half-widths in longitude and latitude (rad), w drift (rad).
+    pub crater_e: [Vec4; 4],
+    /// x: regrowth on the ejecta 0..1, y: burn scar 0..1, z: city lights back 0..1, w: water depth km.
+    pub crater_f: [Vec4; 4],
+    /// x: re-entry glow 0..1, y: global firestorm 0..1, z: magma ocean 0..1, w: emission scale.
+    pub global_fx: Vec4,
+    /// x: soot fraction of the dust, y: temperature change K, z: dead vegetation 0..1, w: city lights 0..1.
+    pub climate: Vec4,
+    /// Explosion cloud casting a shadow: xyz centre (body-fixed km), w radius (0 = none).
+    pub cloud_shadow: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -133,6 +153,7 @@ pub fn spawn_bodies(
 
         let mut u = BodyUniform {
             radii: Vec4::new(b.radii_km.x as f32, b.radii_km.y as f32, b.radii_km.z as f32, b.mean_radius_km as f32),
+            climate: Vec4::W,
             ..default()
         };
         let mut mat =
@@ -159,6 +180,9 @@ pub fn spawn_bodies(
                 u.procedural = Vec4::new(*crater_density, (id as f32 * 7.31) % 97.0, 0.0, 0.0);
             }
         }
+        // Solid surfaces get fine mottling close up; clouds and gas stay smooth.
+        u.procedural.w =
+            !matches!(b.key.as_str(), "venus" | "jupiter" | "saturn" | "uranus" | "neptune" | "titan") as u8 as f32;
         u.maps2.w = 1.0;
         u.photometry = match b.photometry {
             Photometry::LunarLambert => Vec4::new(0.0, 0.0, 0.0, 0.0),
@@ -220,6 +244,7 @@ pub fn update_body_transforms(
     settings: Res<ViewSettings>,
     lods: Res<SphereLods>,
     windows: Query<&Window>,
+    impacts: Option<Res<crate::impact::ImpactScene>>,
     mut q: Query<(&BodyEntity, &mut Transform, &mut Visibility, Option<&mut UsesSphereLod>, &mut Mesh3d)>,
 ) {
     if states.pos.len() != catalog.bodies.len() {
@@ -234,7 +259,8 @@ pub fn update_body_transforms(
         let px = (b.radii_km.max_element() / dist.max(1e-3)) as f32 * px_per_rad;
         let hidden_minor = !b.major && !settings.show_minor_moons && cam.focus != Some(be.id);
         // Bodies smaller than ~0.6 px are drawn as markers by the UI instead.
-        let visible = px > 0.6 && !hidden_minor;
+        let destroyed = impacts.as_ref().is_some_and(|s| s.destroyed.contains(&be.id));
+        let visible = px > 0.6 && !hidden_minor && !destroyed;
         let want = if visible { Visibility::Visible } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
