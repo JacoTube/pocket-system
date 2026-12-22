@@ -137,10 +137,27 @@ fn parse_cli() -> Cli {
             }
             "-h" | "--help" => {
                 println!(
-                    "pocket-system [--focus BODY] [--ring KM] [--feature LAT,LON] [--system] [--overview]\n       \
-                     [--date YYYY-MM-DD[THH:MM]] [--ev EV] [--size WxH] [--screenshot FILE.png [--frames N]] [--no-ui] [--no-orbits] [--no-vsync]\n       \
-                     [--view LON,LAT[,DISTANCE_FACTOR]]\n       \
-                     [--impact LAT,LON,DIAMETER_M,DENSITY,KM_S,ANGLE [--impact-time SECONDS[,SECONDS...]]]"
+                    "Pocket System, an interactive 3D model of the Solar System\n\n\
+                     Usage: pocket-system [OPTIONS]    (from the sources: cargo run --release -- [OPTIONS])\n\n\
+                     Where and when:\n  \
+                     --focus BODY              start at a body (mars, titan, halley...)\n  \
+                     --system                  with --focus: frame the body and its moons\n  \
+                     --feature LAT,LON         with --focus: above a point (degrees, east positive)\n  \
+                     --ring KM                 with --focus: the rings at this radius\n  \
+                     --overview                the whole inner Solar System\n  \
+                     --date YYYY-MM-DD[THH:MM] date and time (UTC)\n  \
+                     --view LON,LAT[,FACTOR]   direction the camera looks from (ecliptic degrees), distance factor\n\n\
+                     Impacts:\n  \
+                     --impact LAT,LON,DIAMETER,DENSITY,SPEED,ANGLE\n                            \
+                     on the --focus body: degrees, m, kg/m3, km/s, degrees\n  \
+                     --impact-time S[,S...]    freeze at these times after the impact (s), one screenshot each\n\n\
+                     Display:\n  \
+                     --size WxH                window size (default 1600x900)\n  \
+                     --ev EV                   exposure correction\n  \
+                     --no-ui, --no-orbits      hide the interface, the orbits\n  \
+                     --no-vsync                do not limit the frame rate\n  \
+                     --screenshot FILE.png     save an image and exit\n  \
+                     --frames N                frames to wait before the screenshot (default 240)"
                 );
                 std::process::exit(0);
             }
@@ -161,9 +178,17 @@ fn parse_cli() -> Cli {
 fn main() {
     let cli = parse_cli();
 
-    let json = std::fs::read_to_string(asset_path("data/satellites.json"))
-        .expect("assets/data/satellites.json missing — see README (tools/build_data.py)");
+    let json = std::fs::read_to_string(asset_path("data/satellites.json")).unwrap_or_else(|e| {
+        eprintln!("cannot find the assets folder ({e}): run from the repository, or keep assets/ beside the program");
+        std::process::exit(1);
+    });
     let catalog = Catalog::build(&json).expect("invalid satellite catalogue");
+    if let Some(name) = cli.focus.as_deref()
+        && catalog.get(name).is_none()
+    {
+        eprintln!("unknown body \"{name}\": use its English name, such as mars, titan, ceres or halley");
+        std::process::exit(2);
+    }
 
     let mut clock = SimClock::default();
     if let Some((y, m, d, hour, minute)) = cli.date {

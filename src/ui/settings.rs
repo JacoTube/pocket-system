@@ -136,12 +136,16 @@ pub fn settings_windows_system(
                     ui.label("Toggle orbits");
                     ui.end_row();
 
+                    ui.label("Tab:");
+                    ui.label("Hide/show the interface");
+                    ui.end_row();
+
                     ui.label("H or F1:");
                     ui.label("Show/hide this help");
                     ui.end_row();
 
-                    ui.label("1–8:");
-                    ui.label("Focus planets (Mercury–Neptune)");
+                    ui.label("1–9:");
+                    ui.label("Fly to Mercury … Neptune, Pluto");
                     ui.end_row();
 
                     ui.label("0:");

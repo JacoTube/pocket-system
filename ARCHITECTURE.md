@@ -82,7 +82,7 @@ src/
   catalog/           body definitions (curated data + satellites.json)
   sim/               SimClock, ephemeris systems → BodyState
   render/            body, ring, atmosphere, sun, sky, belt, comet and orbit rendering; mipmaps
-    impact/            impact physics, cloud, particles, aftermath, window
+  impact/            impact physics, cloud, particles, aftermath, window
   camera.rs          orbit / fly-to camera
   ui/                egui panels, labels, picking
 assets/
@@ -90,7 +90,7 @@ assets/
   shaders/           WESL
   textures/          see CREDITS.md (rebuilt by tools/build_textures.py)
 tools/
-  build_data.py      downloads and packs catalogues, ring profiles and stars
-  build_textures.py  downloads USGS mosaics and converts them to equirectangular maps
+  build_data.py      packs downloaded catalogues, ring profiles and stars
+  build_textures.py  converts downloaded maps to the runtime textures
   qwen.py, tasks/    the task specs used for delegated implementation
 ```

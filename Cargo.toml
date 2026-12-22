@@ -2,6 +2,8 @@
 name = "pocket-system"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.97.1"
+repository = "https://github.com/JacoTube/pocket-system"
 description = "An interactive, scientifically accurate 3D model of the Solar System"
 license = "MIT OR Apache-2.0"
 

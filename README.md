@@ -9,8 +9,52 @@ orbits, real sizes, real maps and real light.
 
 | | |
 |---|---|
+| ![Fifteen minutes after a 12 km asteroid hits Rome](docs/impact.jpg) | ![The crater a century later](docs/crater.jpg) |
 | ![Earth](docs/earth.png) | ![Saturn's A ring and Encke gap](docs/rings.png) |
-| ![Jupiter and Io](docs/io.png) | ![Inner Solar System with the asteroid belt and Trojans](docs/overview.png) |
+| ![Jupiter and Io](docs/io.png) | ![Inner Solar System with the asteroid belt and Trojans](docs/overview.jpg) |
+| ![Halley's comet in February 1986](docs/comet.jpg) | ![The interface](docs/interface.jpg) |
+
+## Quick start
+
+You need:
+
+- **Rust 1.97.1 or newer**, from [rustup.rs](https://rustup.rs). If you already have it, run `rustup update`.
+- **A GPU with Vulkan, Metal or DirectX 12** and up-to-date drivers.
+- **About 3 GB of free disk space**, almost all of it for the build. The clone downloads about 150 MB.
+- **On Linux**, a C compiler and a few development packages:
+
+  ```sh
+  # Debian, Ubuntu
+  sudo apt install build-essential pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+  # Fedora
+  sudo dnf install gcc pkgconf-pkg-config alsa-lib-devel systemd-devel wayland-devel libxkbcommon-devel
+  ```
+
+  For other distributions see
+  [Bevy's Linux setup](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
+
+Then:
+
+```sh
+git clone https://github.com/JacoTube/pocket-system.git
+cd pocket-system
+cargo run --release
+```
+
+The first build takes a while (4 to 5 minutes on a 12-thread desktop); after that the program starts at once.
+Keep `--release`: it is what makes it smooth. All maps and catalogues are in the repository, so once
+built it works offline, with no account or API key.
+
+It is developed on Linux. Bevy also supports Windows and macOS, but this project has not been tested there yet:
+reports are welcome.
+
+### First things to try
+
+1. Press `3` to fly to Earth. Drag with the left button to turn around it, use the wheel to zoom.
+2. Double-click another body to fly to it, or type a name in the Explorer on the left.
+3. Press `]` a few times to speed up time and watch the planets turn; `N` returns to the present.
+4. On Earth press `I`, click on the globe to choose a point, set the size of the asteroid and press **LAUNCH**.
+5. Press `H` for the list of controls.
 
 ## Highlights
 
@@ -73,23 +117,6 @@ orbits, real sizes, real maps and real light.
 - Cinematic fly-to transitions across 10 orders of magnitude of scale, with a floating origin, so
   you can skim a few kilometres above Phobos or frame the whole Solar System.
 
-## Building
-
-Requires Rust 1.85+ (edition 2024) and a GPU with Vulkan, Metal or DX12.
-
-```sh
-git clone <this repository> pocket-system && cd pocket-system
-cargo run --release
-```
-
-It runs at 250–350 fps at 1600×900 on a Radeon RX 6700 XT (`--no-vsync` to measure).
-
-On Linux you need the usual Bevy dependencies (ALSA, udev, X11/Wayland development headers). See
-[Bevy's Linux setup](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md).
-
-All data and textures are in `assets/`. The scripts in `tools/` regenerate them from the original
-sources: `build_data.py` for catalogues and ring profiles, `build_textures.py` for maps.
-
 ## Controls
 
 | Input | Action |
@@ -98,32 +125,50 @@ sources: `build_data.py` for catalogues and ring profiles, `build_textures.py` f
 | Right drag | Look around |
 | Mouse wheel | Zoom (by altitude above the surface) |
 | Click / double-click | Select / fly to a body |
-| Click on empty space / `Esc` | Deselect |
+| Click on empty space, `Esc` | Deselect |
 | `F` | Fly to the selected body |
 | `0`–`9` | Sun, Mercury … Neptune, Pluto |
 | `Home` | Overview of the Solar System |
 | `Space` | Pause / resume time |
-| `[` `]` | Slower / faster time |
+| `[` `]` or `,` `.` | Slower / faster time |
 | `Backspace` | Reverse time |
 | `N` | Back to now, real time |
 | `I` | Impact window: click on the globe to aim, Shift+click to launch at once |
 | `L` / `O` | Toggle labels / orbits |
 | `Tab` | Hide the interface |
 | `H` or `F1` | Help |
-| `Esc` | Clear selection |
 
 ### Command line
 
+Options go after `--`:
+
 ```sh
-pocket-system --focus saturn --date 2017-06-01              # start at a body and a date
-pocket-system --focus saturn --ring 133500                  # look at a ring region (radius in km)
-pocket-system --focus mars --feature 18.65,-133.8           # fly to a surface feature (lat, east lon)
-pocket-system --overview --screenshot shot.png --no-ui      # render one image and exit
-pocket-system --focus earth --date 2026-09-10T11:00          # date and UTC time
-pocket-system --focus earth --view 12,42,0.5                 # look at a longitude and latitude, from closer
-pocket-system --focus earth --impact 41.9,12.5,500,3000,20,45   # lat, lon, diameter m, density, km/s, angle
-pocket-system --help                                        # all options
+cargo run --release -- --focus saturn --date 2017-06-01           # start at a body and a date
+cargo run --release -- --focus earth --date 2026-09-10T11:00      # date and UTC time
+cargo run --release -- --focus saturn --ring 133500               # a region of the rings (radius in km)
+cargo run --release -- --focus mars --feature 18.65,-133.8        # above a point (latitude, east longitude)
+cargo run --release -- --focus earth --impact 41.9,12.5,500,3000,20,45
+                       # impact: latitude, longitude, diameter (m), density (kg/m³), speed (km/s), angle (°)
+cargo run --release -- --overview --no-ui --screenshot shot.png   # save one image and exit
+cargo run --release -- --help                                     # all options
 ```
+
+`BODY` is the English name in lower case: `mars`, `titan`, `ceres`, `halley`…
+
+## Troubleshooting
+
+- **`requires rustc 1.97.1`**, or `rustc … is not supported`: your Rust is too old. Run `rustup update`.
+- **The build stops at `alsa-sys`, `libudev-sys` or `wayland-sys`, or cannot find `cc`**: the Linux packages
+  above are missing.
+- **`Unable to find a GPU`, or a crash at start**: update the graphics driver. On Linux check that `vulkaninfo`
+  (package `vulkan-tools`) lists your GPU.
+- **It is slow**: check that you used `--release` and that a laptop is not running on its integrated GPU. In the
+  *View* panel you can turn off the small bodies and the atmospheres.
+- **`cannot find the assets folder`**: the program looks for `assets/` in the current folder and beside its
+  executable or in the folders above it. If you move the executable, take `assets/` with it.
+
+For anything else, [open an issue](https://github.com/JacoTube/pocket-system/issues) with your system, your GPU
+and what the terminal printed.
 
 ## How it works
 
@@ -141,6 +186,12 @@ src/impact    impacts: physics, explosion cloud, particles, climate aftermath, w
 src/ui        egui interface: explorer, info panel, time controls, labels and picking
 ```
 
+On a Radeon RX 6700 XT at 1600×900 it runs at 250–350 fps (`--no-vsync` to measure).
+
+To work on the code: `cargo test`, `cargo clippy --all-targets` and `cargo fmt` must pass, as in CI. You need
+the scripts in `tools/` only to rebuild `assets/` from the original sources: `build_data.py` for catalogues and
+ring profiles, `build_textures.py` for maps (needs Pillow and NumPy). Each lists at the top what to download first.
+
 ## Accuracy and limitations
 
 - The analytic theories are accurate to arcminutes for the planets over the supported range. That
@@ -150,7 +201,6 @@ src/ui        egui interface: explorer, info panel, time controls, labels and pi
   marked as such.
 - Some map regions were never imaged and are filled for display (see CREDITS). Titan's surface is
   hidden by its haze, as in reality: disable *Show atmospheres* to see the Cassini infrared map.
-
 - Impacts are order-of-magnitude estimates, as the scaling laws themselves are. The look of the clouds,
   the spread of the dust and the regrowth of vegetation are illustrative; global dimming and cooling
   are fitted to published climate simulations (see CREDITS).
